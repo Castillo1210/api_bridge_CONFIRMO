@@ -28,6 +28,8 @@ public class AppDbContext : DbContext
     public DbSet<DepositoCorreccion> DepositoCorrecciones => Set<DepositoCorreccion>();
     public DbSet<DepositoEvento> DepositoEventos => Set<DepositoEvento>();
     public DbSet<MotivoRechazo> MotivosRechazo => Set<MotivoRechazo>();
+    public DbSet<CargaMovimientosDia> CargasMovimientosDia => Set<CargaMovimientosDia>();
+    public DbSet<MovimientoDia> MovimientosDia => Set<MovimientoDia>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
