@@ -102,8 +102,8 @@ public static class ReportesEndpoints
             if (d2.DayNumber - d1.DayNumber > 366) return Results.BadRequest(new { error = "El rango máximo es de un año." });
 
             // Días calendario de Lima -> instantes UTC
-            var inicio = new DateTimeOffset(d1.ToDateTime(TimeOnly.MinValue), PeruOffset);
-            var fin = new DateTimeOffset(d2.AddDays(1).ToDateTime(TimeOnly.MinValue), PeruOffset);
+            var inicio = new DateTimeOffset(d1.ToDateTime(TimeOnly.MinValue), PeruOffset).ToUniversalTime();
+            var fin = new DateTimeOffset(d2.AddDays(1).ToDateTime(TimeOnly.MinValue), PeruOffset).ToUniversalTime();
 
             // Por fecha de LLEGADA original (no la que mueve "traer rezagados").
             var resueltos = await context.Depositos.AsNoTracking()
