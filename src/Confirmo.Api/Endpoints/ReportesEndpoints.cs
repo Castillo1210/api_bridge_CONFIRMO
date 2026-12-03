@@ -82,6 +82,100 @@ public static class ReportesEndpoints
 
             return Results.Ok(new ReporteTendenciaResponse(tendencia));
         });
+
+        group.MapGet("/analistas", async (
+            [FromQuery] DateOnly? desde,
+            [FromQuery] DateOnly? hasta,
+            HttpContext http,
+            AppDbContext context
+        ) =>
+        {
+            var userId = GetUserId(http);
+            var user = await context.Profiles.AsNoTracking().FirstOrDefaultAsync(p => p.Id == userId);
+            if (user == null || (user.Rol != "finanzas" && user.Rol != "admin"))
+                return Results.Forbid();
+
+            var hoyPeru = DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(PeruOffset).DateTime);
+            var d1 = desde ?? new DateOnly(hoyPeru.Year, hoyPeru.Month, 1);
+            var d2 = hasta ?? hoyPeru;
+            if (d2 < d1) return Results.BadRequest(new { error = "'desde' no puede ser posterior a 'hasta'." });
+            if (d2.DayNumber - d1.DayNumber > 366) return Results.BadRequest(new { error = "El rango máximo es de un año." });
+
+            // Días calendario de Lima -> instantes UTC
+            var inicio = new DateTimeOffset(d1.ToDateTime(TimeOnly.MinValue), PeruOffset);
+            var fin = new DateTimeOffset(d2.AddDays(1).ToDateTime(TimeOnly.MinValue), PeruOffset);
+
+            // Por fecha de LLEGADA original (no la que mueve "traer rezagados").
+            var resueltos = await context.Depositos.AsNoTracking()
+                .Where(d => d.ValidadoPor != null
+                            && (d.Estado == DepositStates.Confirmado || d.Estado == DepositStates.Rechazado)
+                            && (d.FechaRegistroOriginal ?? d.FechaRegistro) >= inicio
+                            && (d.FechaRegistroOriginal ?? d.FechaRegistro) < fin)
+                .Select(d => new
+                {
+                    ValidadoPor = d.ValidadoPor!.Value,
+                    d.Estado,
+                    d.Monto,
+                    d.Moneda,
+                    Llegada = d.FechaRegistroOriginal ?? d.FechaRegistro,
+                    d.FechaValidacion,
+                    Motivo = d.MotivoRechazo ?? d.Observaciones
+                }).ToListAsync();
+
+            var ids = resueltos.Select(r => r.ValidadoPor).Distinct().ToList();
+            var nombres = await context.Profiles.AsNoTracking()
+                .Where(p => ids.Contains(p.Id))
+                .ToDictionaryAsync(p => p.Id, p => p.FullName);
+
+            // Un rechazo puede tener varios motivos (chips, uno por línea): cuenta cada uno
+            static IEnumerable<string> Lineas(string? texto) => (texto ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0);
+
+            static double? Mediana(List<double> v)
+            {
+                if (v.Count == 0) return null;
+                var s = v.OrderBy(x => x).ToList();
+                return s.Count % 2 == 1 ? s[s.Count / 2] : (s[s.Count / 2 - 1] + s[s.Count / 2]) / 2;
+            }
+
+            static List<MotivoConteo> Top(IEnumerable<string> motivos, int n) => motivos
+                .GroupBy(m => m)
+                .Select(g => new MotivoConteo(g.Key, g.Count()))
+                .OrderByDescending(m => m.Veces).ThenBy(m => m.Motivo)
+                .Take(n).ToList();
+
+            var analistas = resueltos
+                .GroupBy(r => r.ValidadoPor)
+                .Select(g =>
+                {
+                    var confirmados = g.Where(r => r.Estado == DepositStates.Confirmado).ToList();
+                    var rechazados = g.Where(r => r.Estado == DepositStates.Rechazado).ToList();
+                    // Tiempo hasta confirmar: solo confirmados (al rechazar no se guarda la hora exacta)
+                    var tiempos = confirmados
+                        .Where(r => r.FechaValidacion.HasValue && r.FechaValidacion.Value >= r.Llegada)
+                        .Select(r => (r.FechaValidacion!.Value - r.Llegada).TotalMinutes)
+                        .ToList();
+
+                    return new ReporteAnalistaFila(
+                        g.Key,
+                        nombres.TryGetValue(g.Key, out var n) ? n : "Sin nombre",
+                        confirmados.Count,
+                        rechazados.Count,
+                        confirmados.Where(r => r.Moneda != "USD").Sum(r => r.Monto),
+                        confirmados.Where(r => r.Moneda == "USD").Sum(r => r.Monto),
+                        tiempos.Count > 0 ? tiempos.Average() : null,
+                        Mediana(tiempos),
+                        Top(rechazados.SelectMany(r => Lineas(r.Motivo)), 3)
+                    );
+                })
+                .OrderByDescending(a => a.Confirmados + a.Rechazados)
+                .ToList();
+
+            var motivosEquipo = Top(resueltos
+                .Where(r => r.Estado == DepositStates.Rechazado)
+                .SelectMany(r => Lineas(r.Motivo)), 8);
+
+            return Results.Ok(new ReporteAnalistaResponse(d1, d2, analistas, motivosEquipo));
+        });
     }
 
     private static (DateTimeOffset desde, DateTimeOffset hasta) ResolverPeriodRange(string? period)
